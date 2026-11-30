@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS users (
  user_id INTEGER PRIMARY KEY, username TEXT, balance_cents INTEGER NOT NULL DEFAULT 0,
  reserved_cents INTEGER NOT NULL DEFAULT 0, power_level INTEGER NOT NULL DEFAULT 1,
  taps_in_hour INTEGER NOT NULL DEFAULT 0, hour_bucket INTEGER NOT NULL DEFAULT 0,
- total_taps INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+ total_taps INTEGER NOT NULL DEFAULT 0, awaiting_withdrawal INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS withdrawals (
  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
@@ -163,6 +164,8 @@ async def buy_upgrade(callback: CallbackQuery):
 
 async def withdraw(callback: CallbackQuery):
     row = get_user(callback.from_user.id, callback.from_user.username)
+    db.execute("UPDATE users SET awaiting_withdrawal=1 WHERE user_id=?", (callback.from_user.id,))
+    db.commit()
     available = row["balance_cents"] - row["reserved_cents"]
     await callback.answer()
     await callback.message.answer(
@@ -174,9 +177,14 @@ async def withdraw(callback: CallbackQuery):
     )
 
 async def cancel(message: Message):
+    db.execute("UPDATE users SET awaiting_withdrawal=0 WHERE user_id=?", (message.from_user.id,))
+    db.commit()
     await message.answer("Действие отменено. Нажми /start, чтобы открыть меню.")
 
 async def amount_message(message: Message, bot: Bot):
+    row = get_user(message.from_user.id, message.from_user.username)
+    if not row["awaiting_withdrawal"]:
+        return
     raw = (message.text or "").strip().replace(",", ".")
     try:
         amount = Decimal(raw)
@@ -185,6 +193,7 @@ async def amount_message(message: Message, bot: Bot):
             raise InvalidOperation
         cents = int(cents_decimal)
     except (InvalidOperation, ValueError):
+        await message.answer("Введи сумму числом, например 15 или 18.50. Для отмены — /cancel.")
         return
     if cents < MIN_WITHDRAW_CENTS:
         await message.answer("Минимальная сумма вывода — 15 ⭐.")
@@ -198,7 +207,7 @@ async def amount_message(message: Message, bot: Bot):
     cur = db.execute("INSERT INTO withdrawals(user_id, amount_cents, created_at) VALUES(?,?,?)",
                      (message.from_user.id, cents, now))
     request_id = cur.lastrowid
-    db.execute("UPDATE users SET reserved_cents=reserved_cents+? WHERE user_id=?",
+    db.execute("UPDATE users SET reserved_cents=reserved_cents+?, awaiting_withdrawal=0 WHERE user_id=?",
                (cents, message.from_user.id))
     db.commit()
     await message.answer(
